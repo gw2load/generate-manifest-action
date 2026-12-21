@@ -35694,7 +35694,7 @@ function isNonEmptyArray(value) {
 }
 
 // lib/utils/joinPath.ts
-var identifierRegex = /[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/u;
+var identifierRegex = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 function joinPath(path) {
   if (path.length === 1) {
     let propertyKey = path[0];
@@ -40519,12 +40519,12 @@ var ec = [
     , // determined by compression function
     'no callback',
     'invalid UTF-8 data',
-    'extra field too long',
+    'invalid extra field',
     'date not in range 1980-2099',
     'filename too long',
     'stream finishing',
-    'invalid zip data'
-    // determined by unknown compression method
+    'invalid zip data', // determined by unknown compression method
+    'comment too long'
 ];
 var err = function (ind, msg, nt) {
     var e = new Error(msg || ec[ind]);
@@ -40537,15 +40537,17 @@ var err = function (ind, msg, nt) {
 };
 // expands raw DEFLATE data
 var inflt = function (dat, st, buf, dict) {
-    // source length       dict length
-    var sl = dat.length, dl = dict ? dict.length : 0;
-    if (!sl || st.f && !st.l)
-        return buf || new u8(0);
-    var noBuf = !buf;
+    // source length       dict length                  total bits
+    var sl = dat.length, dl = dict ? dict.length : 0, tbts = sl * 8;
+    //    no buffer     final state
+    var noBuf = !buf, fst = st.i;
     // have to estimate size
-    var resize = noBuf || st.i != 2;
-    // no state
-    var noSt = st.i;
+    var resize = noBuf || fst != 2;
+    //  last chunk         bitpos           bytes
+    var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+    // skip empty context
+    if (!sl || final && !lm)
+        return noBuf ? new u8(0) : buf.subarray(0, st.b || 0);
     // Assumes roughly 33% compression ratio average
     if (noBuf)
         buf = new u8(sl * 3);
@@ -40560,10 +40562,6 @@ var inflt = function (dat, st, buf, dict) {
             buf = nbuf;
         }
     };
-    //  last chunk         bitpos           bytes
-    var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
-    // total bits
-    var tbts = sl * 8;
     do {
         if (!lm) {
             // BFINAL - this is only 1 when last chunk is next
@@ -40575,15 +40573,14 @@ var inflt = function (dat, st, buf, dict) {
                 // go to end of byte boundary
                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
                 if (t > sl) {
-                    if (noSt)
-                        err(0);
+                    err(0);
                     break;
                 }
                 // ensure size
                 if (resize)
                     cbuf(bt + l);
                 // Copy over uncompressed data
-                buf.set(dat.subarray(s, t), bt);
+                buf.set(dat.subarray(s, Math.min(t, s + buf.length - bt)), bt);
                 // Get new bitpos, update byte count
                 st.b = bt += l, st.p = pos = t * 8, st.f = final;
                 continue;
@@ -40643,8 +40640,7 @@ var inflt = function (dat, st, buf, dict) {
             else
                 err(1);
             if (pos > tbts) {
-                if (noSt)
-                    err(0);
+                err(0);
                 break;
             }
         }
@@ -40659,8 +40655,7 @@ var inflt = function (dat, st, buf, dict) {
             var c = lm[bits16(dat, pos) & lms], sym = c >> 4;
             pos += c & 15;
             if (pos > tbts) {
-                if (noSt)
-                    err(0);
+                err(0);
                 break;
             }
             if (!c)
@@ -40691,8 +40686,7 @@ var inflt = function (dat, st, buf, dict) {
                     dt += bits16(dat, pos) & (1 << b) - 1, pos += b;
                 }
                 if (pos > tbts) {
-                    if (noSt)
-                        err(0);
+                    err(0);
                     break;
                 }
                 if (resize)
@@ -40712,7 +40706,7 @@ var inflt = function (dat, st, buf, dict) {
         st.l = lm, st.p = lpos, st.b = bt, st.f = final;
         if (lm)
             final = 1, st.m = lbt, st.d = dm, st.n = dbt;
-    } while (!final);
+    } while (!final && (resize || bt < buf.length));
     // don't reallocate for streams or user buffers
     return bt != buf.length && noBuf ? slc(buf, 0, bt) : buf.subarray(0, bt);
 };
@@ -40781,17 +40775,21 @@ function strFromU8(dat, latin1) {
 }
 // skip local zip header
 var slzh = function (d, b) { return b + 30 + b2(d, b + 26) + b2(d, b + 28); };
+// decode zip string
+var dzs = function (d, u, c) { return u ? strFromU8(d) : c ? c(d) : strFromU8(d, true); };
+// read zip date
+var rzd = function (e) { return new Date((e >> 25) + 1980, ((e >> 21) & 15) - 1, (e >> 16) & 31, (e >> 11) & 31, (e >> 5) & 63, (e & 31) << 1); };
 // read zip header
-var zh = function (d, b, z) {
-    var fnl = b2(d, b + 28), efl = b2(d, b + 30), fn = strFromU8(d.subarray(b + 46, b + 46 + fnl), !(b2(d, b + 8) & 2048)), es = b + 46 + fnl;
-    var _a = z64hs(d, es, efl, z, b4(d, b + 20), b4(d, b + 24), b4(d, b + 42)), sc = _a[0], su = _a[1], off = _a[2];
-    return [b2(d, b + 10), sc, su, fn, es + efl + b2(d, b + 32), off];
+var zh = function (d, b, c) {
+    var fnl = b2(d, b + 28), efl = b2(d, b + 30), fn = dzs(d.subarray(b + 46, b + 46 + fnl), b2(d, b + 8) & 2048, c), es = b + 46 + fnl;
+    var _a = z64hs(d, es, efl, b4(d, b + 20), b4(d, b + 24), b4(d, b + 42)), sc = _a[0], su = _a[1], off = _a[2];
+    return [b2(d, b + 10), rzd(b4(d, b + 12)), sc, su, fn, es + efl + b2(d, b + 32), b4(d, b + 38), off];
 };
 // read zip64 header sizes
-var z64hs = function (d, b, l, z, sc, su, off) {
+var z64hs = function (d, b, l, sc, su, off) {
     var nsc = sc == 4294967295, nsu = su == 4294967295, noff = off == 4294967295, e = b + l;
     var nf = nsc + nsu + noff;
-    if (z && nf) {
+    if (nf) {
         for (; b + 4 < e; b += 4 + b2(d, b + 2)) {
             if (b2(d, b) == 1) {
                 return [
@@ -40802,9 +40800,6 @@ var z64hs = function (d, b, l, z, sc, su, off) {
                 ];
             }
         }
-        // z == 2 for unknown whether or not zip64
-        if (z < 2)
-            err(13);
     }
     return [sc, su, off, 0];
 };
@@ -40816,35 +40811,37 @@ var z64hs = function (d, b, l, z, sc, su, off) {
  * @returns The decompressed files
  */
 function unzipSync(data, opts) {
-    var files = {};
-    var e = data.length - 22;
+    var files = Object.create(null);
+    var l = data.length;
+    var e = l - 22;
     for (; b4(data, e) != 0x6054B50; --e) {
-        if (!e || data.length - e > 65558)
+        if (e < 0 || l - e > 65558)
             err(13);
     }
     var c = b2(data, e + 8);
-    if (!c)
-        return {};
     var o = b4(data, e + 16);
-    var z = b4(data, e - 20) == 0x7064B50;
-    if (z) {
-        var ze = b4(data, e - 12);
-        z = b4(data, ze) == 0x6064B50;
-        if (z) {
+    if (b4(data, e - 20) == 0x7064B50) {
+        var ze = b8(data, e - 12);
+        if (b4(data, ze) == 0x6064B50) {
             c = b4(data, ze + 32);
-            o = b4(data, ze + 48);
+            o = b8(data, ze + 48);
         }
     }
+    if (!c)
+        return files;
+    var fnd = opts;
     for (var i = 0; i < c; ++i) {
-        var _a = zh(data, o, z), c_2 = _a[0], sc = _a[1], su = _a[2], fn = _a[3], no = _a[4], off = _a[5], b = slzh(data, off);
+        var _a = zh(data, o, fnd), c_1 = _a[0]; _a[1]; var sc = _a[2], su = _a[3], fn = _a[4], no = _a[5]; _a[6]; var off = _a[7], b = slzh(data, off);
         o = no;
+        if (o > l || b + sc > l || c_1 == 8 && su > sc * 1032)
+            err(13);
         {
-            if (!c_2)
+            if (!c_1)
                 files[fn] = slc(data, b, b + sc);
-            else if (c_2 == 8)
+            else if (c_1 == 8)
                 files[fn] = inflateSync(data.subarray(b, b + sc), { out: new u8(su) });
             else
-                err(14, 'unknown compression type ' + c_2);
+                err(14, 'unknown compression type ' + c_1);
         }
     }
     return files;
