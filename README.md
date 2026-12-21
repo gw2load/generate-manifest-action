@@ -12,7 +12,7 @@ This action is used to generate the addon manifest for
 
 ### Setup
 
-1. You will need Node.js 20.6.0 or later to run this action locally.
+1. You will need Node.js 24 or later to run this action locally.
 1. Clone this repository or
    [make a fork](https://docs.github.com/en/github/getting-started-with-github/quickstart/fork-a-repo)
    if you plan to submit your changes.
